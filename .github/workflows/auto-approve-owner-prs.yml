@@ -1,0 +1,65 @@
+name: God over Git cloud save
+
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: god-over-git-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  save:
+    if: >-
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      startsWith(github.event.pull_request.head.ref, 'god-over-git/save-')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Approve the savestate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          approved=false
+          for attempt in {1..10}; do
+            count="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" --jq '[.[] | select(.user.login == "github-actions[bot]" and .state == "APPROVED")] | length' || true)"
+            if [[ "$count" =~ ^[1-9][0-9]*$ ]] || gh api --method POST "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/reviews" -f event=APPROVE; then
+              approved=true
+              break
+            fi
+            sleep 2
+          done
+          [[ "${approved}" == "true" ]]
+
+      - name: Finalize the cloud savestate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          operation_id="${HEAD_REF#god-over-git/save-}"
+          message=$'God over Git cloud savestate\n\nGod-Over-Git-Savestate: '"${operation_id}"
+          if [[ "$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.merged')" != "true" ]]; then
+            merged=false
+            for attempt in {1..30}; do
+              if gh api --method PUT "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/merge" \
+                -f merge_method=squash \
+                -f sha="${HEAD_SHA}" \
+                -f commit_title="${PR_TITLE}" \
+                -f commit_message="${message}"; then
+                merged=true
+                break
+              fi
+              sleep 2
+            done
+            [[ "${merged}" == "true" ]]
+          fi
+          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/git/refs/heads/${HEAD_REF}" || true
